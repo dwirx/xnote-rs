@@ -56,6 +56,22 @@ Press F1 in the app for the full shortcut list.
 Set `XNOTE_HOME` to keep both files in one folder (portable mode). The JSON keys are the
 same as the C version's, so existing session and settings files carry over.
 
+## Download
+
+Prebuilt binaries are on the [Releases](https://github.com/podsni/xnote-rs/releases) page:
+
+| Platform | File |
+| --- | --- |
+| Windows 10/11 x64 | `xnote-windows-x64-msvc-<version>.zip` |
+| Linux x64 | `xnote-linux-x64-<version>.tar.gz` |
+
+- **Windows**:
+  1. Download the `.zip` and, optionally, check it with `Get-FileHash`.
+  2. Extract it.
+  3. Double-click `xnote.exe`, or run `xnote.exe file.txt` from a terminal.
+  4. Settings go to `%APPDATA%\XNote`, and the session goes to `%LOCALAPPDATA%\XNote`.
+- **Linux**: extract the archive and run `./xnote`. You need X11 or Wayland with OpenGL.
+
 ## Build
 
 ```
