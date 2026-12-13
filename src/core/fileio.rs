@@ -106,17 +106,11 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     }
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let (t, _, _) = encoding_rs::UTF_16LE.decode(bytes);
-        return (
-            t.trim_start_matches('\u{feff}').to_string(),
-            Encoding::Utf16Le,
-        );
+        return (t.into_owned(), Encoding::Utf16Le);
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let (t, _, _) = encoding_rs::UTF_16BE.decode(bytes);
-        return (
-            t.trim_start_matches('\u{feff}').to_string(),
-            Encoding::Utf16Be,
-        );
+        return (t.into_owned(), Encoding::Utf16Be);
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => (s.to_string(), Encoding::Utf8),
@@ -443,6 +437,37 @@ pub fn utf8_safe_len(bytes: &[u8]) -> usize {
     n
 }
 
+/// Leave incomplete characters and a possible split CRLF for the next chunk.
+fn trim_chunk(bytes: &mut Vec<u8>, encoding: Encoding) {
+    match encoding {
+        Encoding::Utf16Le | Encoding::Utf16Be => {
+            bytes.truncate(bytes.len() & !1);
+            let last_unit = |bytes: &[u8]| {
+                let [a, b] = *bytes.last_chunk::<2>()?;
+                Some(if encoding == Encoding::Utf16Le {
+                    u16::from_le_bytes([a, b])
+                } else {
+                    u16::from_be_bytes([a, b])
+                })
+            };
+            if matches!(last_unit(bytes), Some(0xD800..=0xDBFF)) {
+                bytes.truncate(bytes.len() - 2);
+            }
+            if last_unit(bytes) == Some(13) {
+                bytes.truncate(bytes.len() - 2);
+            }
+        }
+        _ => {
+            if encoding != Encoding::Ansi {
+                bytes.truncate(utf8_safe_len(bytes));
+            }
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+        }
+    }
+}
+
 /// Reads a file, choosing the large-file mode from its size.
 pub fn load(path: &Path, allow_binary: bool) -> Result<Loaded, LoadError> {
     if !allow_binary && is_excel_file(path) {
@@ -461,15 +486,22 @@ pub fn load(path: &Path, allow_binary: bool) -> Result<Loaded, LoadError> {
     if !allow_binary && is_binary(&bytes) {
         return Err(LoadError::Binary);
     }
-    let utf16 = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
-    if mode != FileMode::Normal && !utf16 {
-        let keep = utf8_safe_len(&bytes);
-        bytes.truncate(keep);
-    } else if mode != FileMode::Normal && bytes.len() % 2 == 1 {
-        bytes.pop();
+    let utf16 = if bytes.starts_with(&[0xFF, 0xFE]) {
+        Some(Encoding::Utf16Le)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        Some(Encoding::Utf16Be)
+    } else {
+        None
+    };
+    if (bytes.len() as u64) < total {
+        trim_chunk(&mut bytes, utf16.unwrap_or(Encoding::Utf8));
     }
-    let line_ending = detect_line_ending(&bytes);
     let (text, encoding) = decode(&bytes);
+    let line_ending = detect_line_ending(if utf16.is_some() {
+        text.as_bytes()
+    } else {
+        &bytes
+    });
     Ok(Loaded {
         text: crate::core::editor::normalize_newlines(&text),
         line_ending,
@@ -491,12 +523,13 @@ pub fn load_more(
     let mut f = File::open(path)?;
     f.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
+    let total = f.metadata()?.len();
     f.take(chunk).read_to_end(&mut bytes)?;
+    if offset + (bytes.len() as u64) < total {
+        trim_chunk(&mut bytes, encoding);
+    }
     let text = match encoding {
         Encoding::Utf16Le | Encoding::Utf16Be => {
-            if bytes.len() % 2 == 1 {
-                bytes.pop();
-            }
             let codec = if encoding == Encoding::Utf16Le {
                 encoding_rs::UTF_16LE
             } else {
@@ -505,11 +538,7 @@ pub fn load_more(
             codec.decode_without_bom_handling(&bytes).0.into_owned()
         }
         Encoding::Ansi => encoding_rs::WINDOWS_1252.decode(&bytes).0.into_owned(),
-        _ => {
-            let keep = utf8_safe_len(&bytes);
-            bytes.truncate(keep);
-            String::from_utf8_lossy(&bytes).into_owned()
-        }
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
     };
     let new_offset = offset + bytes.len() as u64;
     Ok((crate::core::editor::normalize_newlines(&text), new_offset))
@@ -606,6 +635,21 @@ mod tests {
         );
         assert_eq!(encode("hi", Encoding::Utf8Bom), b"\xEF\xBB\xBFhi");
         assert_eq!(encode("hi", Encoding::Utf16Le), b"\xFF\xFEh\x00i\x00");
+    }
+
+    #[test]
+    fn utf16_round_trip_preserves_crlf_and_leading_character() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("utf16.txt");
+        for encoding in [Encoding::Utf16Le, Encoding::Utf16Be] {
+            let original = encode("\u{feff}halo\r\ndunia\r\n", encoding);
+            fs::write(&path, &original).unwrap();
+            let loaded = load(&path, false).unwrap();
+            assert_eq!(loaded.line_ending, LineEnding::Crlf);
+            assert_eq!(loaded.text, "\u{feff}halo\ndunia\n");
+            save(&path, &loaded.text, loaded.line_ending, loaded.encoding).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
     }
 
     #[test]

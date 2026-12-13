@@ -5,7 +5,7 @@ use std::fs;
 use xnote::core::app::{App, CloseOutcome, Effect, OpenError, OpenOutcome, SaveOutcome};
 use xnote::core::config::{self, Session, MAX_TABS};
 use xnote::core::editor::FindOptions;
-use xnote::core::fileio::{Encoding, FileMode, LineEnding, LoadError};
+use xnote::core::fileio::{self, Encoding, FileMode, LineEnding, LoadError};
 use xnote::core::syntax::Language;
 use xnote::core::theme::ThemeId;
 use xnote::core::vim::{Key, Viewport, VimCommand};
@@ -226,6 +226,38 @@ fn large_files_use_partial_and_read_only_modes() {
     assert_eq!(app.window_title(), "big.log [READ-ONLY] - XNote");
     assert!(app.status().file_type.starts_with("READ-ONLY ("));
     assert!(app.save_current().is_err());
+}
+
+#[test]
+fn chunked_files_preserve_crlf_and_unicode_at_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chunked.txt");
+    for encoding in [Encoding::Utf8, Encoding::Utf16Le, Encoding::Utf16Be] {
+        let width = if encoding == Encoding::Utf8 { 1 } else { 2 };
+        let bom = fileio::encode("", encoding).len();
+        let prefix = (fileio::INITIAL_CHUNK_SIZE as usize - bom) / width - 1;
+        let next = fileio::LOAD_MORE_CHUNK as usize / width - 3;
+        let text = format!(
+            "\r\n{}\r\n{}😀{}",
+            "a".repeat(prefix - 2),
+            "b".repeat(next),
+            "c".repeat(fileio::THRESHOLD_PARTIAL as usize / width / 2),
+        );
+        let bytes = fileio::encode(&text, encoding);
+        fs::write(&path, &bytes).unwrap();
+
+        let mut app = App::new();
+        app.open_path(&path, false).unwrap();
+        assert_eq!(app.doc().file_mode, FileMode::Partial);
+        for _ in 0..3 {
+            if app.doc().can_load_more() {
+                app.load_more().unwrap();
+            }
+        }
+        assert!(!app.doc().can_load_more());
+        app.save_current().unwrap();
+        assert!(fs::read(&path).unwrap() == bytes, "{encoding:?} changed");
+    }
 }
 
 #[test]
