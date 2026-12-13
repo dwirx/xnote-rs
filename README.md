@@ -1,0 +1,100 @@
+# XNote (Rust)
+
+A Rust port of [dwirx/xnote](https://github.com/dwirx/xnote), the lightweight Win32 text
+editor, built Windows-first. It keeps the original's features, shortcuts, file formats,
+session and settings files, and adds safe saving, Unicode-correct session files and
+UTF-16 support.
+
+## Features
+
+- **Tabs**: up to 32. Ctrl+Tab and Ctrl+Shift+Tab cycle, Ctrl+1..9 jump, middle-click
+  closes, and right-click has Close / Close Others / Close All.
+- **Syntax highlighting** for 20 languages, with the same keyword tables and tokenizer as
+  the C version (checked against it by the differential test).
+- **Line numbers**: absolute or relative (Ctrl+L).
+- **Editing**: word wrap (Alt+Z), zoom 50–300% (Ctrl +/-/0, Ctrl+wheel), and a font
+  dialog (Consolas 11 by default).
+- **12 themes**: Light, Dark, Tokyo Night / Storm / Light, Monokai, Dracula, One Dark, Nord,
+  Gruvbox Dark, Everforest Dark / Light.
+- **Vim mode** (Ctrl+Shift+V):
+  - Modes: Normal, Insert, Visual, V-LINE, Command and Search.
+  - Counts, operators `d c y > <`, and text objects (`iw aw i" a( …`).
+  - Motions: `f t ; , % * #`.
+  - Ex commands: `:w :q :wq :e :tabnew :set nu/rnu/wrap`.
+- **Find / Replace** with match case and whole word (Ctrl+F, Ctrl+H, F3, Shift+F3). **Go to
+  line** with Ctrl+G.
+- **Multi-cursor**:
+  - Alt+Click adds a cursor.
+  - Alt+Shift+drag makes a column selection.
+  - Ctrl+D with a selection selects the next occurrence.
+- **JSON**: Format (Ctrl+Shift+J, 4 spaces) and Minify. Auto-format on save is optional.
+- **Line operations**: duplicate (Ctrl+D), delete (Ctrl+Shift+K), move (Alt+Up/Down),
+  toggle comment (Ctrl+/), indent and unindent.
+- **Large files**:
+  - Under 2 MB: opens normally.
+  - 2–10 MB: partial load (512 KB, then F5 loads +1 MB).
+  - 10–50 MB: read-only preview.
+  - Over 50 MB: read-only preview.
+- **Files**:
+  - Drag & drop.
+  - Recent files.
+  - Excel and binary files ask before opening.
+  - The line ending (CRLF / LF / CR) and encoding (UTF-8, UTF-8 BOM, UTF-16 LE/BE, ANSI)
+    are detected and preserved.
+- **Session**: open tabs, cursor, scroll and view options are saved every 5 s and on exit,
+  then restored on start.
+
+Press F1 in the app for the full shortcut list.
+
+## Files
+
+| What | Windows | Linux / macOS |
+| --- | --- | --- |
+| Settings | `%APPDATA%\XNote\xnote_settings.json` | `~/.config/XNote/` (macOS: `~/Library/Application Support/XNote/`) |
+| Session | `%LOCALAPPDATA%\XNote\xnote_session.json` | `~/.local/share/XNote/` |
+
+Set `XNOTE_HOME` to keep both files in one folder (portable mode). The JSON keys are the
+same as the C version's, so existing session and settings files carry over.
+
+## Build
+
+```
+cargo build --release                 # target/release/xnote(.exe)
+cargo test                            # unit, integration, E2E, differential
+```
+
+To cross-compile the Windows executable from Linux:
+
+```
+rustup target add x86_64-pc-windows-gnu
+sudo apt install gcc-mingw-w64-x86-64
+cargo build --release --target x86_64-pc-windows-gnu
+# target/x86_64-pc-windows-gnu/release/xnote.exe  (GUI subsystem, icon and version info embedded)
+```
+
+Release builds on Windows use the GUI subsystem (no console window), like the original
+`-mwindows` build. Command line: `xnote [--no-session] [FILE]...`, `--help`, `--version`.
+
+## Layout
+
+- `src/core/`: all editor logic, with no GUI dependency and fully unit-tested:
+  - `editor`: rope buffer, selections, undo, multi-cursor, find/replace, line ops.
+  - `vim`, `syntax`, `json`, `fileio`, `config` (session/settings), `theme`, `layout`.
+  - `app`: tabs, documents, status bar and window title.
+- `src/gui/`: the eframe/egui front end:
+  - `view`: the editor widget.
+  - `mod`: menus, tab bar, dialogs, shortcuts and session autosave.
+  - `fonts`: system font discovery.
+  - `cli`: command-line parsing.
+- `tests/`:
+  - `app_e2e.rs`: the end-to-end application model.
+  - `vim.rs`.
+  - `cli.rs`: runs the real binary.
+  - `differential.rs`: compiles the original C `json_format.c` and `syntax.c` and
+    compares output byte for byte.
+- `rust/`: migration notes. `ANALYSIS.md` is the rust-anything report, `MAP.md` maps C to
+  Rust, and `DECISIONS.md` covers deviations and design choices.
+
+## License
+
+MIT, like the original XNote. See `LICENSE`.
