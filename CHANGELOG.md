@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+### Added
+- Drag tab titles to reorder them. An insertion marker shows the drop position; the tab bar scrolls near its edges, and Escape cancels the drag.
+- Use **Move Left** or **Move Right** in the tab context menu to reorder without dragging.
+- Reordering keeps the active document and unsaved edits intact. The session restores the new order of tabs backed by files.
+
 ## 1.2.0
 
 ### Added

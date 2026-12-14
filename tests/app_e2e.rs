@@ -174,6 +174,38 @@ fn excel_and_binary_files_need_confirmation() {
 }
 
 #[test]
+fn moving_tabs_preserves_active_document_edits_and_session_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let path = dir.path().join(name);
+        fs::write(&path, name).unwrap();
+        app.open_path(&path, false).unwrap();
+    }
+    app.switch_to(1);
+    app.doc_mut().editor.insert_text("edited ");
+    let active = app.doc().id;
+    app.take_session_dirty();
+    app.move_tab(0, 2);
+    assert_eq!(app.current, 0);
+    app.move_tab(0, 2);
+    assert_eq!(app.current, 2);
+    assert_eq!(app.doc().id, active);
+    assert!(app.doc().is_modified());
+    assert_eq!(app.doc().editor.text(), "edited b.txt");
+    assert!(app.take_session_dirty());
+    app.move_tab(0, 99);
+    app.move_tab(2, 2);
+    assert!(!app.take_session_dirty());
+
+    let mut reopened = App::new();
+    assert!(reopened.restore_session(&app.to_session()).is_empty());
+    let order: Vec<_> = reopened.tabs.iter().map(|d| d.tab_title()).collect();
+    assert_eq!(order, ["c.txt", "a.txt", "b.txt"]);
+    assert_eq!(reopened.current, 2);
+}
+
+#[test]
 fn large_files_use_partial_and_read_only_modes() {
     let dir = tempfile::tempdir().unwrap();
     let line = "0123456789abcdefghijklmnopqrstuvwxyz\n";

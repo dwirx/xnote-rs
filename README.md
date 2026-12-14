@@ -7,8 +7,10 @@ UTF-16 support.
 
 ## Features
 
-- **Tabs**: up to 32. Ctrl+Tab and Ctrl+Shift+Tab cycle, Ctrl+1..9 jump, middle-click
-  closes, and right-click has Close / Close Others / Close All.
+- **Tabs**: up to 32. Drag a tab title to reorder, or right-click and choose **Move Left** or
+  **Move Right**. Hold the drag near an edge to scroll the tab bar, or press Esc to cancel.
+  The order of saved files is restored with the session. Ctrl+Tab and Ctrl+Shift+Tab cycle,
+  Ctrl+1..9 jump, and middle-click closes a tab.
 - **Syntax highlighting** for 20 languages, with the same keyword tables and tokenizer as
   the C version (checked against it by the differential test).
 - **Line numbers**: absolute or relative (Ctrl+L).

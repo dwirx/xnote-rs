@@ -289,6 +289,18 @@ impl App {
         self.switch_to(i);
     }
 
+    /// Inserts a tab at its final index without changing the active document.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self.doc().id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.current = self.tabs.iter().position(|d| d.id == active).unwrap();
+        self.session_dirty = true;
+    }
+
     /// Ctrl+W / `CloseTab`.
     pub fn close_tab(&mut self, i: usize, force: bool) -> CloseOutcome {
         if i >= self.tabs.len() {

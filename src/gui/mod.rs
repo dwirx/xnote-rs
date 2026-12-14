@@ -249,6 +249,8 @@ struct FindDialog {
     focus: bool,
 }
 
+struct DraggedTab(u64);
+
 #[derive(Default)]
 struct GotoDialog {
     open: bool,
@@ -1246,20 +1248,31 @@ impl XNoteGui {
         let mut close_others = None;
         let mut close_all = false;
         let mut new_tab = false;
+        let mut move_tab = None;
         egui::ScrollArea::horizontal()
             .id_salt("tabs")
+            .drag_to_scroll(false)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let mut rects = Vec::with_capacity(self.app.tabs.len());
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (i, d) in self.app.tabs.iter().enumerate() {
                         let active = i == self.app.current;
                         let fill = c32(if active { c.tab_active } else { c.tab_inactive });
                         let title = RichText::new(d.tab_title()).color(c32(c.tab_text));
-                        let r = ui.add(
-                            egui::Button::new(title)
-                                .fill(fill)
-                                .min_size(egui::vec2(80.0, 24.0)),
-                        );
+                        let r = ui
+                            .push_id(d.id, |ui| {
+                                ui.add(
+                                    egui::Button::new(title)
+                                        .fill(fill)
+                                        .sense(egui::Sense::click_and_drag())
+                                        .min_size(egui::vec2(80.0, 24.0)),
+                                )
+                            })
+                            .inner;
+                        if r.drag_started_by(egui::PointerButton::Primary) {
+                            egui::DragAndDrop::set_payload(ui.ctx(), DraggedTab(d.id));
+                        }
                         let r = r.on_hover_text(
                             d.path
                                 .as_ref()
@@ -1273,6 +1286,19 @@ impl XNoteGui {
                             close = Some(i);
                         }
                         r.context_menu(|ui| {
+                            for (label, to) in [
+                                ("Move Left", i.checked_sub(1)),
+                                ("Move Right", (i + 1 < self.app.tabs.len()).then_some(i + 1)),
+                            ] {
+                                if ui
+                                    .add_enabled(to.is_some(), egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    move_tab = to.map(|to| (i, to));
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
                             if ui.button("Close").clicked() {
                                 close = Some(i);
                                 ui.close_menu();
@@ -1291,10 +1317,54 @@ impl XNoteGui {
                                 .fill(fill)
                                 .min_size(egui::vec2(22.0, 24.0)),
                         );
+                        rects.push(r.rect.union(x.rect));
                         if x.on_hover_text("Close Tab (Ctrl+W)").clicked() {
                             close = Some(i);
                         }
                         ui.add_space(4.0);
+                    }
+                    if let Some(payload) = egui::DragAndDrop::payload::<DraggedTab>(ui.ctx()) {
+                        let from = self.app.tabs.iter().position(|d| d.id == payload.0);
+                        let pointer = ui.input(|i| i.pointer.interact_pos());
+                        if let (Some(from), Some(pointer)) = (from, pointer) {
+                            let strip = rects[0].union(rects[rects.len() - 1]);
+                            let visible = strip.intersect(ui.clip_rect());
+                            if visible.contains(pointer) {
+                                let slot = rects.partition_point(|r| r.center().x < pointer.x);
+                                let to = slot - usize::from(slot > from);
+                                if to != from {
+                                    let x = rects.get(slot).map_or(strip.max.x, |r| r.min.x);
+                                    ui.painter().vline(
+                                        x,
+                                        strip.y_range(),
+                                        egui::Stroke::new(2.0, c32(c.tab_text)),
+                                    );
+                                    if ui.input(|i| {
+                                        i.pointer.button_released(egui::PointerButton::Primary)
+                                    }) {
+                                        move_tab = Some((from, to));
+                                    }
+                                }
+                                let dx = if strip.min.x < visible.min.x
+                                    && pointer.x < visible.min.x + 20.0
+                                {
+                                    10.0
+                                } else if strip.max.x > visible.max.x
+                                    && pointer.x > visible.max.x - 20.0
+                                {
+                                    -10.0
+                                } else {
+                                    0.0
+                                };
+                                if dx != 0.0 {
+                                    ui.scroll_with_delta_animation(
+                                        egui::vec2(dx, 0.0),
+                                        egui::style::ScrollAnimation::none(),
+                                    );
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                        }
                     }
                     if self.app.tabs.len() < MAX_TABS {
                         let b = ui.add(
@@ -1307,6 +1377,11 @@ impl XNoteGui {
                     }
                 });
             });
+        if let Some((from, to)) = move_tab {
+            self.app.move_tab(from, to);
+            self.view.request_focus = true;
+            return;
+        }
         if let Some(i) = switch {
             self.app.switch_to(i);
             self.view.request_focus = true;
@@ -1910,6 +1985,57 @@ impl eframe::App for XNoteGui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_bar_drag_reorders_on_release_and_escape_cancels() {
+        let mut app = App::new();
+        app.new_tab().unwrap();
+        app.new_tab().unwrap();
+        let active = app.doc().id;
+        let mut gui = XNoteGui::new(app);
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| gui.tab_bar(ui));
+            });
+            gui.app.tabs.iter().map(|d| d.id).collect::<Vec<_>>()
+        };
+        let original = frame(vec![]);
+        let left = egui::pos2(40.0, 20.0);
+        let right = egui::pos2(310.0, 20.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(left)]);
+        frame(vec![button(left, true)]);
+        assert_eq!(frame(vec![egui::Event::PointerMoved(right)]), original);
+        let moved = vec![original[1], original[2], original[0]];
+        assert_eq!(frame(vec![button(right, false)]), moved);
+
+        frame(vec![egui::Event::PointerMoved(left)]);
+        frame(vec![button(left, true)]);
+        frame(vec![egui::Event::PointerMoved(right)]);
+        frame(vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert_eq!(frame(vec![button(right, false)]), moved);
+        assert_eq!(gui.app.doc().id, active);
+    }
 
     #[test]
     fn goto_line_and_column() {
