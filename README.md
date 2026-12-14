@@ -21,8 +21,10 @@ UTF-16 support.
   - Counts, operators `d c y > <`, and text objects (`iw aw i" a( …`).
   - Motions: `f t ; , % * #`.
   - Ex commands: `:w :q :wq :e :tabnew :set nu/rnu/wrap`.
-- **Find / Replace** with match case and whole word (Ctrl+F, Ctrl+H, F3, Shift+F3). **Go to
-  line** with Ctrl+G.
+- **Find / Replace** with match case, whole word, and an option to stop at the document edge
+  instead of wrapping around (Ctrl+F, Ctrl+H, F3, Shift+F3). **Go to
+  line or column** with Ctrl+G. Enter `42` for the start of line 42 or `42:7` for its seventh
+  character position (columns start at 1 and stop at the end of the line).
 - **Multi-cursor**:
   - Alt+Click adds a cursor.
   - Alt+Shift+drag makes a column selection.

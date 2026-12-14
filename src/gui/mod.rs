@@ -10,7 +10,7 @@ use crate::core::app::{
     App, CloseOutcome, Effect, OpenError, OpenOutcome, SaveOutcome, APP_VERSION,
 };
 use crate::core::config::{self, FontSettings, Session, CW_USEDEFAULT, MAX_TABS};
-use crate::core::editor::FindOptions;
+use crate::core::editor::{Editor, FindOptions};
 use crate::core::fileio::{self, FileMode, LoadError};
 use crate::core::theme::ThemeId;
 use crate::core::vim::{ScrollTo, VimMode};
@@ -104,7 +104,7 @@ pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+F", "Find"),
             ("Ctrl+H", "Find and Replace"),
             ("F3 / Shift+F3", "Find next / previous"),
-            ("Ctrl+G", "Go to line"),
+            ("Ctrl+G", "Go to line or line:column"),
         ],
     ),
     (
@@ -142,10 +142,23 @@ pub const HELP_TIPS: &[&str] = &[
     "- Ctrl+Tab cycles through open tabs quickly",
     "- Alt+Up/Down moves entire lines without cut/paste",
     "- Ctrl+D duplicates current line instantly",
-    "- Ctrl+G jumps to any line number",
+    "- Ctrl+G jumps to a line or a line:column position",
 ];
 
 const FONT_SIZES: &[i32] = &[8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+
+fn goto_location(editor: &mut Editor, text: &str) -> bool {
+    let text = text.trim();
+    let (line, col) = text.split_once(':').unwrap_or((text, "1"));
+    let (Ok(line), Ok(col)) = (line.parse::<usize>(), col.parse::<usize>()) else {
+        return false;
+    };
+    if !(1..=editor.line_count()).contains(&line) || col == 0 {
+        return false;
+    }
+    editor.set_cursor(editor.pos_at(line - 1, col - 1));
+    true
+}
 
 /// Menu items and shortcuts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -231,6 +244,7 @@ struct FindDialog {
     replace_with: String,
     match_case: bool,
     whole_word: bool,
+    stop_at_edge: bool,
     up: bool,
     focus: bool,
 }
@@ -626,7 +640,7 @@ impl XNoteGui {
             match_case: self.find.match_case,
             whole_word: self.find.whole_word,
             forward,
-            wrap: true,
+            wrap: !self.find.stop_at_edge,
         }
     }
 
@@ -657,8 +671,7 @@ impl XNoteGui {
         if d.editor.read_only {
             return self.flash("This document is read-only.");
         }
-        let replaced = d.editor.replace_current(&pat, &rep, opts);
-        let found = d.editor.find_next(&pat, opts);
+        let (replaced, found) = d.editor.replace_and_find(&pat, &rep, opts);
         let id = d.id;
         self.view.follow_caret(id);
         if !replaced && !found {
@@ -681,17 +694,17 @@ impl XNoteGui {
     }
 
     fn goto_line(&mut self) {
-        let max = self.app.doc().editor.line_count();
-        match self.goto.text.trim().parse::<usize>() {
-            Ok(n) if (1..=max).contains(&n) => {
-                let d = self.app.doc_mut();
-                d.editor.goto_line(n - 1);
-                let id = d.id;
-                self.view.scroll_to(id, ScrollTo::Center);
-                self.goto.open = false;
-                self.view.request_focus = true;
-            }
-            _ => self.goto.error = format!("Line number out of range (1 - {}).", max),
+        let d = self.app.doc_mut();
+        if goto_location(&mut d.editor, &self.goto.text) {
+            self.view.scroll_to(d.id, ScrollTo::Center);
+            self.view.follow_caret(d.id);
+            self.goto.open = false;
+            self.view.request_focus = true;
+        } else {
+            self.goto.error = format!(
+                "Enter a line (1–{}) or line:column. Column starts at 1.",
+                d.editor.line_count()
+            );
         }
     }
 
@@ -1104,7 +1117,13 @@ impl XNoteGui {
                 item(ui, "Find Next", "F3", Cmd::FindNext, &mut out);
                 item(ui, "Find Previous", "Shift+F3", Cmd::FindPrev, &mut out);
                 item(ui, "Replace...", "Ctrl+H", Cmd::Replace, &mut out);
-                item(ui, "Go to Line...", "Ctrl+G", Cmd::GotoLine, &mut out);
+                item(
+                    ui,
+                    "Go to Line / Column...",
+                    "Ctrl+G",
+                    Cmd::GotoLine,
+                    &mut out,
+                );
                 ui.separator();
                 item(ui, "Duplicate Line", "Ctrl+D", Cmd::DuplicateLine, &mut out);
                 item(
@@ -1487,10 +1506,9 @@ impl XNoteGui {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut self.find.match_case, "Match case");
                         ui.checkbox(&mut self.find.whole_word, "Whole word");
-                        if !self.find.replace {
-                            ui.checkbox(&mut self.find.up, "Up");
-                        }
+                        ui.checkbox(&mut self.find.up, "Up");
                     });
+                    ui.checkbox(&mut self.find.stop_at_edge, "Stop at document edge");
                     ui.horizontal(|ui| {
                         if ui.button("Find Next").clicked() {
                             action = Some(0);
@@ -1510,8 +1528,7 @@ impl XNoteGui {
                 });
             match action {
                 Some(0) => {
-                    let fwd = self.find.replace || !self.find.up;
-                    self.find_next(fwd);
+                    self.find_next(!self.find.up);
                 }
                 Some(1) => self.replace_one(),
                 Some(2) => self.replace_all(),
@@ -1528,14 +1545,14 @@ impl XNoteGui {
             let mut open = true;
             let mut go = false;
             let max = self.app.doc().editor.line_count();
-            egui::Window::new("Go To Line")
+            egui::Window::new("Go to Line / Column")
                 .id(egui::Id::new("xnote-goto"))
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Line number:");
+                        ui.label("Line or line:column:");
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.goto.text).desired_width(100.0),
                         );
@@ -1547,8 +1564,7 @@ impl XNoteGui {
                             go = true;
                         }
                     });
-                    self.goto.text.retain(|c| c.is_ascii_digit());
-                    ui.label(format!("(1 - {})", max));
+                    ui.label(format!("Lines 1–{max}; column defaults to 1."));
                     if !self.goto.error.is_empty() {
                         ui.colored_label(Color32::from_rgb(220, 80, 80), &self.goto.error);
                     }
@@ -1888,5 +1904,27 @@ impl eframe::App for XNoteGui {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_state();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goto_line_and_column() {
+        let mut editor = Editor::new("first\né😀z\n\nlast");
+        assert!(goto_location(&mut editor, " 2:3 "));
+        assert_eq!(editor.cursor(), 8);
+        assert!(goto_location(&mut editor, "2"));
+        assert_eq!(editor.cursor(), 6);
+        assert!(goto_location(&mut editor, "2:100"));
+        assert_eq!(editor.cursor(), 9);
+        assert!(goto_location(&mut editor, "3:1"));
+        assert_eq!(editor.cursor(), 10);
+        for bad in ["", "0", "5:1", "2:0", "2:", "2:1:2", "2x"] {
+            assert!(!goto_location(&mut editor, bad), "{bad}");
+            assert_eq!(editor.cursor(), 10);
+        }
     }
 }

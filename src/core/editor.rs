@@ -217,6 +217,13 @@ impl Editor {
         let s = self.line_start(line);
         self.slice(s..s + self.line_len(line))
     }
+    pub(crate) fn line_chars(&self, line: usize) -> Vec<char> {
+        let start = self.line_start(line);
+        let len = self.line_len(line);
+        let mut chars = Vec::with_capacity(len);
+        chars.extend(self.rope.slice(start..start + len).chars());
+        chars
+    }
     pub fn col_of(&self, pos: usize) -> usize {
         pos.min(self.len_chars()) - self.line_start(self.line_of(pos))
     }
@@ -1070,7 +1077,7 @@ impl Editor {
         true
     }
 
-    /// Ctrl+G: 1-based, clamped to the last line.
+    /// Moves to the start of a 1-based line, clamped to the last line.
     pub fn goto_line(&mut self, line: usize) -> bool {
         if line < 1 {
             return false;
@@ -1088,6 +1095,10 @@ impl Editor {
     pub fn find_next(&mut self, pattern: &str, opts: FindOptions) -> bool {
         let p = self.primary();
         let from = if opts.forward { p.end() } else { p.start() };
+        self.select_match_from(pattern, from, opts)
+    }
+
+    fn select_match_from(&mut self, pattern: &str, from: usize, opts: FindOptions) -> bool {
         match self.find_from(pattern, from, opts) {
             Some(r) => {
                 self.set_selection(r.start, r.end);
@@ -1099,36 +1110,91 @@ impl Editor {
 
     pub fn find_from(&self, pattern: &str, from: usize, opts: FindOptions) -> Option<Range<usize>> {
         let needle: Vec<char> = pattern.chars().collect();
-        let hay = self.chars();
-        search(&hay, &needle, from, opts)
+        let (&first, rest) = needle.split_first()?;
+        let stop = self.len_chars().checked_sub(needle.len())? + 1;
+        let split = from.min(stop);
+        let scan = |mut indexes: Range<usize>| {
+            let start = if opts.forward {
+                indexes.start
+            } else {
+                indexes.end
+            };
+            let mut chars = self.rope.chars_at(start);
+            let matches = |i: &usize| {
+                let lead = if opts.forward {
+                    chars.next()
+                } else {
+                    chars.prev()
+                };
+                if !lead.is_some_and(|c| eq_char(c, first, !opts.match_case)) {
+                    return false;
+                }
+                (rest.is_empty() || {
+                    let mut tail = chars.clone();
+                    // `prev` leaves the iterator before the candidate's first character.
+                    if !opts.forward {
+                        tail.next();
+                    }
+                    rest.iter()
+                        .zip(tail)
+                        .all(|(&a, b)| eq_char(a, b, !opts.match_case))
+                }) && (!opts.whole_word || self.whole_word_at(*i..*i + needle.len()))
+            };
+            if opts.forward {
+                indexes.find(matches)
+            } else {
+                indexes.rev().find(matches)
+            }
+        };
+        let (first, second) = if opts.forward {
+            (split..stop, 0..split)
+        } else {
+            (0..split, split..stop)
+        };
+        scan(first)
+            .or_else(|| if opts.wrap { scan(second) } else { None })
+            .map(|i| i..i + needle.len())
+    }
+
+    fn whole_word_at(&self, range: Range<usize>) -> bool {
+        (range.start == 0 || !self.rope.char(range.start - 1).is_alphanumeric())
+            && !self.char_at(range.end).is_some_and(char::is_alphanumeric)
     }
 
     /// "Replace": replaces the current selection if it matches, then finds the next match.
     /// Returns true when a replacement happened.
     pub fn replace_current(&mut self, pattern: &str, replacement: &str, opts: FindOptions) -> bool {
+        self.replace_and_find(pattern, replacement, opts).0
+    }
+
+    pub(crate) fn replace_and_find(
+        &mut self,
+        pattern: &str,
+        replacement: &str,
+        opts: FindOptions,
+    ) -> (bool, bool) {
         if self.read_only || pattern.is_empty() {
-            return false;
+            return (false, false);
         }
         let sel = self.primary();
-        let selected = self.slice(sel.range());
-        let matches = if opts.match_case {
-            selected == pattern
-        } else {
-            selected.to_lowercase() == pattern.to_lowercase()
+        let matches = {
+            let mut selected = self.rope.slice(sel.range()).chars();
+            pattern.chars().all(|p| {
+                selected
+                    .next()
+                    .is_some_and(|c| eq_char(c, p, !opts.match_case))
+            }) && selected.next().is_none()
+                && (!opts.whole_word || self.whole_word_at(sel.range()))
         };
-        let mut replaced = false;
-        if matches && !sel.is_empty() {
+        if matches {
             self.replace_range(sel.range(), replacement);
-            replaced = true;
         }
-        self.find_next(
-            pattern,
-            FindOptions {
-                forward: true,
-                ..opts
-            },
-        );
-        replaced
+        let from = if opts.forward {
+            self.primary().end()
+        } else {
+            sel.start()
+        };
+        (matches, self.select_match_from(pattern, from, opts))
     }
 
     /// "Replace All": one undo step; returns the number of replacements.
@@ -1213,11 +1279,13 @@ fn char_class(c: char) -> u8 {
 }
 
 fn eq_char(a: char, b: char, fold: bool) -> bool {
-    if fold {
-        a == b || a.to_lowercase().eq(b.to_lowercase())
-    } else {
-        a == b
-    }
+    a == b
+        || fold
+            && if a.is_ascii() && b.is_ascii() {
+                a.eq_ignore_ascii_case(&b)
+            } else {
+                a.to_lowercase().eq(b.to_lowercase())
+            }
 }
 
 fn matches_at(hay: &[char], needle: &[char], i: usize, fold: bool) -> bool {

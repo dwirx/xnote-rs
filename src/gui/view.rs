@@ -217,7 +217,7 @@ impl EditorView {
                 row.min(total_rows - 1),
                 ed.line_count(),
             );
-            let chars: Vec<char> = ed.line_text(line).chars().collect();
+            let chars = ed.line_chars(line);
             let cols = layout::columns(&chars, TAB_WIDTH);
             let (rs, re) = row_range(&vs.rows, opts.word_wrap, line, sub, chars.len());
             let base = cols[rs] as f32;
@@ -325,15 +325,15 @@ impl EditorView {
             } else if caret_row as f32 >= vs.scroll_row + visible_rows as f32 {
                 vs.scroll_row = caret_row as f32 - visible_rows as f32 + 1.0;
             }
-            if !opts.word_wrap {
-                let chars: Vec<char> = doc.editor.line_text(caret_line).chars().collect();
-                let cols = layout::columns(&chars, TAB_WIDTH);
-                let x = cols[caret_col.min(chars.len())] as f32 * char_w;
-                if x < vs.scroll_x {
-                    vs.scroll_x = (x - char_w * 4.0).max(0.0);
-                } else if x > vs.scroll_x + text_w - char_w * 2.0 {
-                    vs.scroll_x = x - text_w + char_w * 6.0;
-                }
+        }
+        if vs.follow && !opts.word_wrap {
+            let chars = doc.editor.line_chars(caret_line);
+            let cols = layout::columns(&chars, TAB_WIDTH);
+            let x = cols[caret_col.min(chars.len())] as f32 * char_w;
+            if x < vs.scroll_x {
+                vs.scroll_x = (x - char_w * 4.0).max(0.0);
+            } else if x > vs.scroll_x + text_w - char_w * 2.0 {
+                vs.scroll_x = x - text_w + char_w * 6.0;
             }
         }
         vs.follow = false;
@@ -388,7 +388,7 @@ impl EditorView {
             }
             let (line, sub) = line_of_row(&vs.rows, opts.word_wrap, row, line_count);
             if line_cache.as_ref().map(|c| c.0) != Some(line) {
-                let chars: Vec<char> = doc.editor.line_text(line).chars().collect();
+                let chars = doc.editor.line_chars(line);
                 let cols = layout::columns(&chars, TAB_WIDTH);
                 line_cache = Some((line, chars, cols));
             }
@@ -608,7 +608,7 @@ fn rebuild_rows(rc: &mut RowCache, ed: &Editor, wrap: bool, cols: usize) {
     }
     let mut total = 0;
     for l in 0..ed.line_count() {
-        let chars: Vec<char> = ed.line_text(l).chars().collect();
+        let chars = ed.line_chars(l);
         let c = layout::columns(&chars, TAB_WIDTH);
         let rows = layout::wrap_rows(&chars, &c, cols);
         rc.prefix.push(total);

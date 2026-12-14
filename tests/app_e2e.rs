@@ -319,6 +319,60 @@ fn find_replace_through_editor() {
 }
 
 #[test]
+fn streaming_search_matches_reference_across_buffer_chunks() {
+    use xnote::core::editor::{search, Editor};
+
+    let ed = Editor::new(&"cat scatter Ää Kk 😃 chat\n".repeat(200));
+    let hay = ed.chars();
+    let boundary = ed.rope().chunks().next().unwrap().chars().count();
+    assert!(boundary < hay.len());
+    let spanning: String = hay[boundary - 2..boundary + 2].iter().collect();
+    for pattern in ["cat", "Ä", "K", "😃", "\ncat", "", "missing", &spanning] {
+        let needle: Vec<_> = pattern.chars().collect();
+        for from in [0, 2, boundary - 2, boundary, hay.len(), usize::MAX] {
+            for flags in 0..16 {
+                let opts = FindOptions {
+                    forward: flags & 1 != 0,
+                    wrap: flags & 2 != 0,
+                    match_case: flags & 4 != 0,
+                    whole_word: flags & 8 != 0,
+                };
+                assert_eq!(
+                    ed.find_from(pattern, from, opts),
+                    search(&hay, &needle, from, opts),
+                    "{pattern:?}, {from}, {opts:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replace_respects_word_boundaries_and_search_direction() {
+    let mut app = App::new();
+    let ed = &mut app.doc_mut().editor;
+    ed.reset_text("cat scatter cat cat");
+    let mut opts = FindOptions {
+        whole_word: true,
+        wrap: false,
+        ..FindOptions::default()
+    };
+    ed.set_selection(5, 8);
+    assert!(!ed.replace_current("cat", "dog", opts));
+    assert_eq!(ed.text(), "cat scatter cat cat");
+    assert_eq!(ed.primary().range(), 12..15);
+
+    opts.forward = false;
+    assert!(ed.replace_current("cat", "dog", opts));
+    assert_eq!(ed.text(), "cat scatter dog cat");
+    assert_eq!(ed.primary().range(), 0..3);
+    assert!(!ed.find_next("cat", opts));
+    opts.wrap = true;
+    assert!(ed.find_next("cat", opts));
+    assert_eq!(ed.primary().range(), 16..19);
+}
+
+#[test]
 fn status_bar_strings_match_the_original() {
     let mut app = App::new();
     app.doc_mut().editor.insert_text("ab\ncd");

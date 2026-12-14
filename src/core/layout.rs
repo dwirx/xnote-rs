@@ -31,18 +31,22 @@ pub fn columns(line: &[char], tab: usize) -> Vec<usize> {
     v
 }
 
-/// The character boundary nearest to a (fractional) display column.
+/// The character boundary nearest to a (fractional) display column in `columns` output.
 pub fn char_at_col(cols: &[usize], col: f32) -> usize {
-    if cols.len() <= 1 || col <= 0.0 {
+    if cols.is_empty() || col <= 0.0 {
         return 0;
     }
-    for i in 0..cols.len() - 1 {
-        let mid = (cols[i] + cols[i + 1]) as f32 / 2.0;
-        if col < mid {
-            return i;
+    let mut lo = 0;
+    let mut hi = cols.len() - 1;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if col < (cols[mid] + cols[mid + 1]) as f32 / 2.0 {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
     }
-    cols.len() - 1
+    lo
 }
 
 /// Start index of every visual row of a line wrapped at `width` columns. Breaks after
@@ -139,6 +143,16 @@ mod tests {
         assert_eq!(char_at_col(&c, 0.6), 1);
         assert_eq!(char_at_col(&c, 10.0), 3);
         assert_eq!(char_at_col(&c, -1.0), 0);
+        let c = columns(&chars("a\t漢\u{301}z"), 4);
+        // Compare against the linear reference, including repeated column boundaries.
+        for quarter in 1..=32 {
+            let x = quarter as f32 / 4.0;
+            let expected = c
+                .windows(2)
+                .position(|pair| x < (pair[0] + pair[1]) as f32 / 2.0)
+                .unwrap_or(c.len() - 1);
+            assert_eq!(char_at_col(&c, x), expected, "x={x}");
+        }
     }
 
     #[test]
